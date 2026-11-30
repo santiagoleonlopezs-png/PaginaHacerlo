@@ -142,12 +142,30 @@
    tx.set(t.collection('history').doc(o.id),{...o,createdAt:stamp()});tx.update(ref,{offers:{...state.offers,[u.uid]:o},updatedAt:stamp()});
   });
  }
+ function recordedResponse(state,uid,offerId){
+  return state?.responses?.[uid]?.[offerId]||((state?.positions?.[uid]?.offer?.id===offerId)?state.positions[uid]:null);
+ }
  async function position(code,id,offerId,response,reason){
-  const u=await A.signed(),t=table(code,id);await db.runTransaction(async tx=>{
+  const u=await A.signed(),t=table(code,id);
+  async function save(withHistory){return db.runTransaction(async tx=>{
    const [a,o]=await Promise.all([tx.get(t),tx.get(t.collection('history').doc(offerId))]);const v=a.data();if(remaining(v)===0)throw Error('El tiempo de esta ronda terminó.');if(v.phase!=='negotiating'||!o.exists)throw Error('La propuesta ya no está disponible para esta ronda.');const ref=t.collection('rounds').doc(String(v.round)),s=await tx.get(ref),state=s.data();
    const {createdAt,...snapshot}=o.data();if(!v.roster.includes(u.uid)||snapshot.round!==v.round||state.readyClose[u.uid])throw Error('La ronda está cerrada para tu participación.');
-   tx.update(ref,{positions:{...state.positions,[u.uid]:{uid:u.uid,role:v.roles[u.uid],round:v.round,response,reason:reasonEncode(reason),offer:snapshot}},updatedAt:stamp()});
-  });
+   if(recordedResponse(state,u.uid,offerId))throw Error('Ya respondiste esta versión. Tu respuesta no se puede modificar.');
+   if(!((v.roles[u.uid]==='hr'?['review','counter','reject']:['accept','counter','reject']).includes(response)))throw Error('La respuesta no es válida para tu rol.');
+   const p={uid:u.uid,role:v.roles[u.uid],round:v.round,response,reason:reasonEncode(reason),offer:snapshot};
+   const update={positions:{...state.positions,[u.uid]:p},updatedAt:stamp()};
+   if(withHistory){
+    const previous=state.positions[u.uid],answers={...(state.responses?.[u.uid]||{})};
+    if(previous?.offer?.id&&!answers[previous.offer.id])answers[previous.offer.id]=previous;
+    answers[offerId]=p;update.responses={...state.responses,[u.uid]:answers};
+   }else if(state.responses&&Object.keys(state.responses).length)throw Error('Actualiza la página para registrar respuestas con historial.');
+   tx.update(ref,update);return {position:p,history:withHistory};
+  });}
+  try{return await save(true);}catch(e){
+   // Keep existing rooms usable until the new Firestore rules are published.
+   if(e.code!=='permission-denied'&&e.code!=='firestore/permission-denied')throw e;
+   return save(false);
+  }
  }
  async function ready(code,id,stage,value){
   const u=await A.signed(),t=table(code,id);await db.runTransaction(async tx=>{const a=(await tx.get(t)).data(),ref=t.collection('rounds').doc(String(a.round)),s=(await tx.get(ref)).data();const field=stage==='next'?'readyNext':'readyClose';tx.update(ref,{[field]:{...s[field],[u.uid]:value},updatedAt:stamp()});});
@@ -195,5 +213,5 @@
   if(host)stops.push(t.collection('briefings').onSnapshot(s=>handlers.briefs(Object.fromEntries(s.docs.map(d=>[d.id,d.data()]))),handlers.error));return ()=>{stops.forEach(f=>f());roundStops.forEach(f=>f());if(briefStop)briefStop();};
  }
  async function report(code){const p=(await room(code).get()).data();const data=[];for(const id of p.tableIds){const t=table(code,id),a=(await t.get()).data(),rows=await t.collection('personalResults').get();data.push({table:a,rows:rows.docs.map(d=>d.data())});}return data;}
- root.MESA_SALAS={remaining,roundLimit,setRoundLimit,reasonText,create,join,exists,load,prepare,assignLate,createLateTable,reopenEnrollment,remove,open,openAll,offer,position,ready,freeze,publishOwn,consolidate,close,closeAll,reset,watch,watchTable,report};
+ root.MESA_SALAS={remaining,roundLimit,setRoundLimit,reasonText,create,join,exists,load,prepare,assignLate,createLateTable,reopenEnrollment,remove,open,openAll,offer,position,recordedResponse,ready,freeze,publishOwn,consolidate,close,closeAll,reset,watch,watchTable,report};
 })(window);
